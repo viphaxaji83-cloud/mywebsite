@@ -1,0 +1,49 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Портфолио</title>
+  <style>
+    html {
+      background: #000;
+    }
+
+    body {
+      display: grid;
+      min-height: 100vh;
+      min-height: 100svh;
+      margin: 0;
+      place-items: center;
+    }
+
+    #eye-trigger {
+      display: block;
+      width: min(19rem, 76vw, 74vh);
+      width: min(19rem, 76vw, 74svh);
+      padding: 0;
+      border: 0;
+      background: transparent;
+      cursor: pointer;
+    }
+
+    #eye-trigger:focus-visible {
+      outline: 1px solid #888;
+      outline-offset: 4px;
+    }
+
+    #eye {
+      display: block;
+      width: 100%;
+      height: auto;
+      aspect-ratio: 1;
+    }
+  </style>
+</head>
+<body>
+  <button id="eye-trigger" type="button" aria-label="Моргнуть ASCII-глазом">
+    <canvas id="eye" width="304" height="304" aria-hidden="true"></canvas>
+  </button>
+  <script src="./eye.js" defer></script>
+</body>
+</html>
