@@ -16,6 +16,7 @@ const relaxedPupilRadius = 0.30;
 const constrictedPupilRadius = 0.215;
 const fullBlink = { closeDuration: 85, holdUntil: 125, duration: 300, upper: 1, lower: 1 };
 const partialBlink = { closeDuration: 165, holdUntil: 325, duration: 550, upper: 0.65, lower: 0.12 };
+const reflexBlink = { closeDuration: 58, holdUntil: 95, duration: 225, upper: 1, lower: 1 };
 
 // Each character samples the front surface of the same sphere.
 const surface = [];
@@ -154,6 +155,8 @@ let targetYaw = 0;
 let targetPitch = 0;
 let pupilRadius = relaxedPupilRadius;
 let targetPupilRadius = relaxedPupilRadius;
+let squintAmount = 0;
+let targetSquint = 0;
 let frame = 0;
 let rippleFrame = 0;
 let previousTime = 0;
@@ -168,6 +171,9 @@ let idleGazeTimer;
 let glanceTimer;
 let projectGazeTimer;
 let projectGazeActive = false;
+let squintTimer;
+let pointerNearEye = false;
+let startleTimer;
 let pointerX = null;
 let pointerY = null;
 let pointerYaw = 0;
@@ -195,9 +201,11 @@ function drawEye(time = performance.now()) {
   const faceYY = 1 - gazeY * gazeY * rotationScale;
   const faceXY = -gazeX * gazeY * rotationScale;
   const blinkAmount = blinkAmountAt(time);
-  const upperLid = 0.21 - 1.27 * (1 - blinkAmount * activeBlink.upper);
-  const lowerLid = 0.21 + 0.83 * (1 - blinkAmount * activeBlink.lower);
-  const lidDetail = Math.max(0, Math.min(1, (blinkAmount - 0.22) * 3));
+  const upperClosure = Math.max(blinkAmount * activeBlink.upper, squintAmount * 0.72);
+  const lowerClosure = Math.max(blinkAmount * activeBlink.lower, squintAmount * 0.64);
+  const upperLid = 0.21 - 1.27 * (1 - upperClosure);
+  const lowerLid = 0.21 + 0.83 * (1 - lowerClosure);
+  const lidDetail = Math.max(0, Math.min(1, (Math.max(blinkAmount, squintAmount * 0.45) - 0.22) * 3));
   // The reflections slide against the iris as the eye turns away from the light.
   const glintU = 0.15 - 0.26 * gazeX;
   const glintV = -0.24 - 0.18 * gazeY;
@@ -243,7 +251,7 @@ function drawEye(time = performance.now()) {
     }
 
     // The lids cover only the forward hemisphere and fade into the globe at its edge.
-    if (blinkAmount > 0 && localDepth > 0) {
+    if (upperClosure > 0 && localDepth > 0) {
       const lidCurve = Math.sqrt(Math.max(0, 1 - u * u));
       const upperDistance = upperLid * lidCurve - v;
       const lowerDistance = v - lowerLid * lidCurve;
@@ -297,9 +305,14 @@ function animate(time) {
   const adjustingPupil = Math.abs(targetPupilRadius - pupilRadius) >= 0.0005;
   if (!adjustingPupil) pupilRadius = targetPupilRadius;
 
+  const squintResponseTime = targetSquint > squintAmount ? 190 : 110;
+  squintAmount += (targetSquint - squintAmount) * (snap ? 1 : 1 - Math.exp(-elapsed / squintResponseTime));
+  const adjustingSquint = Math.abs(targetSquint - squintAmount) >= 0.002;
+  if (!adjustingSquint) squintAmount = targetSquint;
+
   const blinking = time - blinkStartedAt < activeBlink.duration;
   const trembling = time - tremorStartedAt < tremorDuration;
-  if (turning || adjustingPupil || blinking || trembling) {
+  if (turning || adjustingPupil || adjustingSquint || blinking || trembling) {
     previousTime = time;
     requestDraw();
   } else {
@@ -334,7 +347,7 @@ function scheduleBlink() {
   if (delay === previousBlinkDelay) delay += 1;
   previousBlinkDelay = delay;
   blinkTimer = setTimeout(() => {
-    const style = activeBlink !== partialBlink && Math.random() < 0.27 ? partialBlink : fullBlink;
+    const style = !pointerNearEye && activeBlink !== partialBlink && Math.random() < 0.27 ? partialBlink : fullBlink;
     blink(style);
   }, delay);
 }
@@ -459,21 +472,60 @@ function updateIdleEffects() {
   scheduleTremor();
 }
 
+function updateEyeHover(nearEye) {
+  if (nearEye === pointerNearEye) return;
+  pointerNearEye = nearEye;
+  clearTimeout(squintTimer);
+  if (nearEye) {
+    clearTimeout(glanceTimer);
+    if (!startleTimer) {
+      const hasDirection = Math.hypot(pointerYaw, pointerPitch) > 0.12;
+      startle(hasDirection ? pointerYaw : 0.65, hasDirection ? pointerPitch : -0.25);
+    }
+    squintTimer = setTimeout(() => {
+      targetSquint = 1;
+      requestDraw();
+    }, 620);
+  } else {
+    targetSquint = 0;
+    if (squintAmount > 0) requestDraw();
+  }
+}
+
+function startle(incomingYaw, incomingPitch) {
+  blink(reflexBlink);
+  if (reducedMotion.matches) return;
+
+  clearTimeout(fixationTimer);
+  fixationTimer = undefined;
+  lookAt(-0.76 * incomingYaw, -0.76 * incomingPitch);
+  startleTimer = setTimeout(() => {
+    startleTimer = undefined;
+    lookAt(pointerYaw, pointerPitch);
+  }, 540);
+}
+
 function followPointer(event) {
   if (event.pointerType === 'touch' || projectGazeActive) return;
   if (pointerX !== null && Math.hypot(event.clientX - pointerX, event.clientY - pointerY) < 3) return;
+
+  const bounds = canvas.getBoundingClientRect();
+  if (!bounds.width) return;
+  const centerX = bounds.left + bounds.width / 2;
+  const centerY = bounds.top + bounds.height / 2;
+  const dx = event.clientX - centerX;
+  const dy = event.clientY - centerY;
+  const distance = Math.hypot(dx, dy);
   pointerX = event.clientX;
   pointerY = event.clientY;
 
-  const bounds = canvas.getBoundingClientRect();
-  const dx = pointerX - (bounds.left + bounds.width / 2);
-  const dy = pointerY - (bounds.top + bounds.height / 2);
-  const distance = Math.hypot(dx, dy);
+  updateEyeHover(Math.abs(dx) <= bounds.width / 2 && Math.abs(dy) <= bounds.height / 2);
   const proximity = Math.max(0, Math.min(1, (0.68 - distance / bounds.width) / 0.48));
   const constriction = proximity * proximity * (3 - 2 * proximity);
   setPupilTarget(relaxedPupilRadius - (relaxedPupilRadius - constrictedPupilRadius) * constriction);
 
   [pointerYaw, pointerPitch] = gazeToward(dx, dy, distance);
+
   if (reducedMotion.matches) {
     lookAt(pointerYaw, pointerPitch);
     return;
@@ -481,7 +533,7 @@ function followPointer(event) {
 
   clearTimeout(glanceTimer);
   // Hold a brief fixation before jumping to the latest pointer position.
-  if (!fixationTimer) {
+  if (!startleTimer && !fixationTimer) {
     fixationTimer = setTimeout(() => {
       fixationTimer = undefined;
       lookAt(pointerYaw, pointerPitch);
@@ -490,14 +542,17 @@ function followPointer(event) {
   clearTimeout(idleGazeTimer);
   idleGazeTimer = setTimeout(() => {
     lookAt(0, 0);
-    scheduleGlance();
+    if (!pointerNearEye) scheduleGlance();
   }, 1050 + Math.random() * 450);
 }
 
 function cancelPointerGaze() {
   clearTimeout(fixationTimer);
   clearTimeout(idleGazeTimer);
+  clearTimeout(startleTimer);
   fixationTimer = undefined;
+  startleTimer = undefined;
+  updateEyeHover(false);
 }
 
 function alternateProjectGaze(towardLabel) {
@@ -538,6 +593,8 @@ function releasePointer() {
   stopProjectGaze();
   pointerX = null;
   pointerY = null;
+  pointerYaw = 0;
+  pointerPitch = 0;
   setPupilTarget(relaxedPupilRadius);
   lookAt(0, 0);
   scheduleGlance();
@@ -554,6 +611,12 @@ function resizeEye() {
 new ResizeObserver(resizeEye).observe(canvas);
 eyeTrigger.addEventListener('click', () => {
   if (blink()) startBlinkRipple();
+});
+eyeTrigger.addEventListener('pointerenter', (event) => {
+  if (event.pointerType !== 'touch') updateEyeHover(true);
+});
+eyeTrigger.addEventListener('pointerleave', (event) => {
+  if (event.pointerType !== 'touch') updateEyeHover(false);
 });
 projectLabel?.closest('nav')?.addEventListener('click', releasePointer);
 projectLabel?.addEventListener('pointerenter', scheduleProjectGaze);
